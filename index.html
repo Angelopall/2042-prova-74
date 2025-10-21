@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+
+    <!-- A-Frame + AR.js (NFT) -->
+    <script src="https://cdn.jsdelivr.net/gh/aframevr/aframe@1c2407b26c61958baa93967b5412487cd94b290b/dist/aframe-master.min.js"></script>
+    <script src="https://raw.githack.com/AR-js-org/AR.js/master/aframe/build/aframe-ar-nft.js"></script>
+
+    <style>
+      /* Loader AR.js */
+      .arjs-loader {
+        height: 100%; width: 100%; position: absolute; inset: 0;
+        background-color: rgba(0, 0, 0, 0.8); z-index: 9999;
+        display: flex; justify-content: center; align-items: center;
+      }
+      .arjs-loader div { text-align: center; font-size: 1.1rem; color: #fff; }
+
+      /* Keep UI tappable above WebGL */
+      a-scene { z-index: 10; pointer-events: none; }
+
+      /* Capture button */
+      .button {
+        -webkit-tap-highlight-color: transparent; -webkit-user-select: none; -webkit-touch-callout: none; user-select: none;
+        outline: none; position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+        width: 72px; height: 72px; background-color: rgba(128,128,128,0.5); color: #fff; border: none; border-radius: 50%;
+        cursor: pointer; z-index: 10000; display: flex; align-items: center; justify-content: center; font-size: 26px;
+        transition: background-color .3s ease; pointer-events: auto;
+      }
+      .button:active { background-color: rgba(200,200,200,0.7); }
+      .recording { border: 3px solid red; box-shadow: 0 0 10px red; }
+
+      /* Notifications */
+      #notification {
+        position: fixed; width: max-content; max-width: calc(100% - 32px);
+        left: 50%; top: 12%; transform: translateX(-50%);
+        background: rgba(0,0,0,.75); color: #fff; padding: 10px 14px; border-radius: 8px; z-index: 10000; display: none;
+        pointer-events: auto;
+      }
+      body { margin: 0; overflow: hidden; }
+    </style>
+  </head>
+
+  <body>
+    <!-- Loader -->
+    <div class="arjs-loader"><div>Loading, please wait…</div></div>
+
+    <!-- UI for screenshot.js -->
+    <button id="action-button" class="button" aria-label="Scatta/Registra">●</button>
+    <div id="notification">Screenshot saved!</div>
+
+    <!-- AR scene -->
+    <a-scene
+      vr-mode-ui="enabled: false"
+      renderer="logarithmicDepthBuffer: true; antialias: true; highRefreshRate: true"
+      embedded
+      device-orientation-permission-ui
+      arjs="trackingMethod: best; sourceType: webcam; debugUIEnabled: false;">
+
+      <!-- NFT marker + model with stabilizer + motion-follow -->
+      <a-nft id="nft-marker" type="nft" url="" smooth="true" smoothCount="12" smoothTolerance="0.01" smoothThreshold="5">
+        <a-entity id="ar-model"
+                  gltf-model=""
+                  scale="2 2 2"
+                  position="0 0.4 0.1"
+                  rotation="0 180 0"
+                  ar-stabilizer="
+                    freezeThreshold: 0.4;
+                    unfreezeThreshold: 3.5;
+                    smoothingFactor: 0.18;
+                    rotationSmoothingFactor: 0.22;
+                    deadZone: 0.06;
+                    freezeDelay: 120;"
+                  motion-follow="
+                    enableTilt: true;
+                    tiltAmount: 0.8;
+                    tiltSmoothing: 0.1;
+                    enableBob: true;
+                    bobAmount: 0.008;
+                    bobSmoothing: 0.08;">
+        </a-entity>
+      </a-nft>
+
+      <a-entity camera></a-entity>
+    </a-scene>
+
+    <script>
+      // =============================
+      // Dynamic route configuration
+      // =============================
+      const getBaseURL = () => {
+        const path = window.location.pathname;
+        const directory = path.substring(0, path.lastIndexOf('/'));
+        return window.location.origin + directory;
+      };
+
+      document.addEventListener('DOMContentLoaded', function () {
+        const baseURL = getBaseURL();
+        const nftMarker = document.querySelector('#nft-marker');
+        nftMarker.setAttribute('url', baseURL + '/target');
+        const model = document.querySelector('#ar-model');
+        model.setAttribute('gltf-model', baseURL + '/modello.glb');
+
+        // Improve visual crispness on HiDPI
+        const onSceneLoaded = () => {
+          try { if (AFRAME.scenes[0] && AFRAME.scenes[0].renderer) {
+            AFRAME.scenes[0].renderer.setPixelRatio(window.devicePixelRatio || 1);
+          }} catch(_){}
+        };
+        const sceneEl = document.querySelector('a-scene');
+        if (sceneEl.hasLoaded) onSceneLoaded(); else sceneEl.addEventListener('loaded', onSceneLoaded);
+      });
+
+      // =============================
+      // Advanced stabilizer component
+      // =============================
+      AFRAME.registerComponent('ar-stabilizer', {
+        schema: {
+          freezeThreshold: { type: 'number', default: 0.5 },
+          unfreezeThreshold: { type: 'number', default: 5 },
+          smoothingFactor: { type: 'number', default: 0.15 },
+          rotationSmoothingFactor: { type: 'number', default: 0.2 },
+          deadZone: { type: 'number', default: 0.1 },
+          freezeDelay: { type: 'number', default: 100 },
+        },
+        init: function () {
+          this.targetPosition = new THREE.Vector3();
+          this.targetRotation = new THREE.Quaternion();
+          this.targetScale = new THREE.Vector3(1, 1, 1);
+          this.smoothedPosition = new THREE.Vector3();
+          this.smoothedRotation = new THREE.Quaternion();
+          this.smoothedScale = new THREE.Vector3(1, 1, 1);
+          this.frozenPosition = null; this.frozenRotation = null; this.frozenScale = null;
+          this.isFrozen = false; this.isTracking = false;
+          this.lastMovementTime = Date.now(); this.previousPosition = new THREE.Vector3(); this.previousRotation = new THREE.Quaternion();
+          this.nftMarker = this.el.parentEl;
+          this.nftMarker.addEventListener('markerFound', () => { this.isTracking = true; this.isFrozen = false; });
+          this.nftMarker.addEventListener('markerLost',  () => { this.isTracking = false; });
+          this.smoothedPosition.copy(this.el.object3D.position);
+          this.smoothedRotation.copy(this.el.object3D.quaternion);
+          this.smoothedScale.copy(this.el.object3D.scale);
+        },
+        tick: function () {
+          if (!this.isTracking) return;
+          const parent = this.el.object3D.parent; if (!parent) return;
+          this.targetPosition.setFromMatrixPosition(parent.matrixWorld);
+          parent.getWorldQuaternion(this.targetRotation); parent.getWorldScale(this.targetScale);
+          const positionDelta = this.targetPosition.distanceTo(this.previousPosition);
+          const rotationDelta = this.targetRotation.angleTo(this.previousRotation);
+          if (positionDelta < this.data.deadZone && rotationDelta < this.data.deadZone * 0.1) {
+            if (!this.isFrozen && Date.now() - this.lastMovementTime > this.data.freezeDelay) this.freeze();
+          } else {
+            this.lastMovementTime = Date.now();
+            if (positionDelta > this.data.unfreezeThreshold || rotationDelta > this.data.unfreezeThreshold * 0.1) { if (this.isFrozen) this.unfreeze(); }
+          }
+          if (this.isFrozen) {
+            this.el.object3D.position.copy(this.frozenPosition);
+            this.el.object3D.quaternion.copy(this.frozenRotation);
+            this.el.object3D.scale.copy(this.frozenScale);
+          } else {
+            this.applyExponentialSmoothing();
+            this.el.object3D.position.copy(this.smoothedPosition);
+            this.el.object3D.quaternion.copy(this.smoothedRotation);
+            this.el.object3D.scale.copy(this.smoothedScale);
+          }
+          this.previousPosition.copy(this.targetPosition);
+          this.previousRotation.copy(this.targetRotation);
+        },
+        applyExponentialSmoothing: function () {
+          const alpha = this.data.smoothingFactor; const alphaRot = this.data.rotationSmoothingFactor;
+          this.smoothedPosition.lerp(this.targetPosition, alpha);
+          this.smoothedRotation.slerp(this.targetRotation, alphaRot);
+          this.smoothedScale.lerp(this.targetScale, alpha);
+        },
+        freeze: function () { if (!this.isFrozen) { this.isFrozen = true; this.frozenPosition = this.smoothedPosition.clone(); this.frozenRotation = this.smoothedRotation.clone(); this.frozenScale = this.smoothedScale.clone(); }},
+        unfreeze: function () { if (this.isFrozen) { this.isFrozen = false; this.smoothedPosition.copy(this.frozenPosition); this.smoothedRotation.copy(this.frozenRotation); this.smoothedScale.copy(this.frozenScale); }},
+      });
+
+      // =============================
+      // Motion-follow component (device tilt + subtle bob)
+      // =============================
+      AFRAME.registerComponent('motion-follow', {
+        schema: {
+          enableTilt: {type: 'boolean', default: true},
+          tiltAmount: {type: 'number',  default: 1.0},     // how much to map device tilt to model rotation (degrees)
+          tiltSmoothing:{type:'number', default: 0.12},    // EMA smoothing for tilt
+          enableBob:  {type:'boolean', default: true},
+          bobAmount:  {type:'number',  default: 0.006},    // meters
+          bobSmoothing:{type:'number', default: 0.08}
+        },
+        init: function(){
+          this.alpha=0; this.beta=0; this.gamma=0; // orientation
+          this.sAlpha=0; this.sBeta=0; this.sGamma=0; // smoothed
+          this.bob=0; this.sBob=0; // subtle y bob
+          this.hasPermission=false;
+
+          // iOS 13+ needs explicit permission for motion sensors
+          const requestMotion = async () => {
+            try {
+              if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+                const r1 = await DeviceMotionEvent.requestPermission();
+                const r2 = (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') ? await DeviceOrientationEvent.requestPermission() : 'granted';
+                this.hasPermission = (r1 === 'granted' && r2 === 'granted');
+              } else {
+                this.hasPermission = true;
+              }
+            } catch(e){ this.hasPermission = false; }
+          };
+
+          // Ask on first user gesture
+          const ask = () => { requestMotion(); window.removeEventListener('touchend', ask); window.removeEventListener('mouseup', ask); };
+          window.addEventListener('touchend', ask, {once:true});
+          window.addEventListener('mouseup', ask, {once:true});
+
+          // Orientation
+          window.addEventListener('deviceorientation', (ev)=>{
+            if (!this.hasPermission) return;
+            this.alpha = ev.alpha||0; this.beta = ev.beta||0; this.gamma = ev.gamma||0;
+          });
+          // Subtle bob from acceleration magnitude
+          window.addEventListener('devicemotion', (ev)=>{
+            if (!this.hasPermission || !ev.accelerationIncludingGravity) return;
+            const a = ev.accelerationIncludingGravity;
+            const mag = Math.min(30, Math.sqrt((a.x||0)**2 + (a.y||0)**2 + (a.z||0)**2));
+            this.bob = (mag/30) * this.data.bobAmount; // 0..bobAmount
+          });
+        },
+        tick: function(){
+          const obj = this.el.object3D;
+          // Smooth orientation with EMA
+          const k = this.data.tiltSmoothing; const kb = this.data.bobSmoothing;
+          this.sAlpha += k*(this.alpha - this.sAlpha);
+          this.sBeta  += k*(this.beta  - this.sBeta);
+          this.sGamma += k*(this.gamma - this.sGamma);
+          this.sBob   += kb*(this.bob   - this.sBob);
+
+          // Map phone tilt to a small additive rotation on the model
+          if (this.data.enableTilt){
+            const deg2rad = Math.PI/180;
+            const pitch = THREE.MathUtils.clamp(this.sBeta * 0.5, -30, 30) * this.data.tiltAmount * deg2rad;   // around X
+            const roll  = THREE.MathUtils.clamp(this.sGamma* 0.5, -30, 30) * this.data.tiltAmount * deg2rad;   // around Z
+            // Keep model's base rotation (-90,0,0) and add subtle offsets
+            const base = new THREE.Euler(THREE.MathUtils.degToRad(-90), 0, 0, 'YXZ');
+            const offset = new THREE.Euler(pitch, 0, roll, 'YXZ');
+            const qBase = new THREE.Quaternion().setFromEuler(base);
+            const qOff  = new THREE.Quaternion().setFromEuler(offset);
+            obj.quaternion.multiplyQuaternions(qBase, qOff);
+          }
+          // Subtle bobbing in Y (additive)
+          if (this.data.enableBob){
+            const p = obj.position; obj.position.set(p.x, 0 + this.sBob, p.z);
+          }
+        }
+      });
+    </script>
+
+    <!-- Place AFTER the DOM so it can find #action-button / #notification / <a-scene> -->
+    <script src="./screenshot.js"></script>
+  </body>
+</html>
